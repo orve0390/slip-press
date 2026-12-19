@@ -651,20 +651,34 @@ Label: value
     const server = await device.gatt.connect();
     const svc = await server.getPrimaryService(SVC);
     const tx = await svc.getCharacteristic(TX), rx = await svc.getCharacteristic(RX);
-    const b = { device, tx, paused: false };
+    const b = { device, tx, paused: false, waiters: [] };
     rx.addEventListener("characteristicvaluechanged", e => {
       const dv = e.target.value, v = new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength);
-      if (v[0] === 0x51 && v[1] === 0x78 && v[2] === 0xae) b.paused = v[6] === 1;   // printer buffer full / ready
+      if (v[0] !== 0x51 || v[1] !== 0x78) return;
+      if (v[2] === 0xae) b.paused = v[6] === 1;   // printer buffer full / ready
+      b.waiters = b.waiters.filter(w => { if (w.cmd === v[2]) { w.done(); return false; } return true; });
     });
     await rx.startNotifications();
+    await sleep(300);
     return (bt = b);
   }
 
-  async function write(b, data, gap = 8) {
+  async function write(b, data, gap = 30) {
     while (b.paused) await sleep(20);
     if (b.tx.writeValueWithoutResponse) await b.tx.writeValueWithoutResponse(data);
     else await b.tx.writeValue(data);
     await sleep(gap);
+  }
+
+  // Ask for the printer's state and wait for its answer. The printer handles commands in order, so an answer
+  // proves everything sent before it arrived: nothing is still queued in the browser or lost on the way.
+  function sync(b, ms = 2500) {
+    return new Promise(res => {
+      const w = { cmd: 0xa3, done: () => { clearTimeout(t); res(true); } };
+      const t = setTimeout(() => { b.waiters = b.waiters.filter(x => x !== w); res(false); }, ms);
+      b.waiters.push(w);
+      write(b, pkt(0xa3, [0]), 0).catch(() => {});
+    });
   }
 
   function rowsOf(c) {
@@ -687,15 +701,23 @@ Label: value
       const b = await connectPrinter();
       const rows = rowsOf(lastCanvas), e = HEAT;
       say("Printing…");
-      // Setup commands are slow and spaced: Chrome on Android can drop write-without-response packets sent
-      // back to back, and a lost heat command leaves the printer on its faint default. Heat is sent twice.
-      await sleep(300);
+      // Chrome drops write-without-response packets it can't pass on in time: on the Mac that lost lines,
+      // on Android it lost the heat setting (faint print). So: send the setup, confirm the printer got it,
+      // then send lines at a steady pace (pace doesn't affect darkness) and re-confirm every 40 lines.
       const heat = [pkt(0xaf, [e & 0xff, e >> 8]), pkt(0xbe, [1])];
-      for (const p of [pkt(0xa3, [0]), pkt(0xa4, [0x33]), pkt(0xbd, [0x20]), ...heat, pkt(0xa9, [0]), ...heat,
-                       pkt(0xa6, [0xaa, 0x55, 0x17, 0x38, 0x44, 0x5f, 0x5f, 0x5f, 0x44, 0x38, 0x2c])]) await write(b, p, 60);
+      let ok = false;
+      for (let attempt = 0; attempt < 3 && !ok; attempt++) {
+        for (const p of [pkt(0xa4, [0x33]), pkt(0xbd, [0x20]), ...heat, pkt(0xa9, [0]), ...heat]) await write(b, p, 60);
+        ok = await sync(b);
+      }
+      if (!ok) throw new Error("the printer didn't answer");
+      await write(b, pkt(0xa6, [0xaa, 0x55, 0x17, 0x38, 0x44, 0x5f, 0x5f, 0x5f, 0x44, 0x38, 0x2c]), 60);
       for (let i = 0; i < rows.length; i++) {
         await write(b, pkt(0xa2, rows[i]));
-        if (i % 40 === 0) say("Printing… " + Math.round(i / rows.length * 100) + "%");
+        if (i % 40 === 39) {
+          say("Printing… " + Math.round(i / rows.length * 100) + "%");
+          if (!(await sync(b))) say("Printing… " + Math.round(i / rows.length * 100) + "% (printer slow to answer)");
+        }
       }
       for (const p of [pkt(0xa6, [0xaa, 0x55, 0x17, 0, 0, 0, 0, 0, 0, 0, 0x17]), pkt(0xbd, [0x08]), pkt(0xa1, [0x60, 0x00]), pkt(0xa3, [0])]) await write(b, p, 60);
       say("Printed " + Math.round(pxToMm(lastCanvas.height)) + " mm slip.");
