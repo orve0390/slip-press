@@ -102,11 +102,18 @@ final class Printer: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     }
 
     // The printer handles commands in order, so its answer to the last status request proves the whole job
-    // arrived: exit then instead of waiting a fixed time. (A 3 s fallback stays in case no answer comes.)
-    var stateReplies = 0, infoReplied = false, sentAll = false
+    // arrived. But it is still printing from its buffer then, and if the connection closes it finishes at its
+    // faint default heat (seen: evenly pale slips). So stay connected long enough for the paper to come out:
+    // about 12 ms per dot row plus the paper feed.
+    var stateReplies = 0, infoReplied = false, sentAll = false, rowCount = 0, exiting = false
+    var linger: Double { infoOnly ? 0 : 1.5 + Double(rowCount) * 0.012 }
     func finishIfConfirmed() {
-        guard sentAll else { return }
-        if (infoOnly && infoReplied) || (!infoOnly && stateReplies >= 2) { log("confirmed"); exit(0) }
+        guard sentAll, !exiting else { return }
+        if (infoOnly && infoReplied) || (!infoOnly && stateReplies >= 2) {
+            exiting = true
+            log("confirmed; staying connected \(String(format: "%.1f", linger)) s while it prints")
+            DispatchQueue.main.asyncAfter(deadline: .now() + linger) { exit(0) }
+        }
     }
 
     func start() {
@@ -122,7 +129,8 @@ final class Printer: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
             queue.append(pkt(0xBE, [0x01]))        // apply energy
             queue.append(pkt(0xA9, [0x00]))        // update device
             queue.append(pkt(0xA6, lattStart))
-            for r in rows(from: pngPath, width: width) { queue.append(pkt(0xA2, r)) }
+            let rs = rows(from: pngPath, width: width); rowCount = rs.count
+            for r in rs { queue.append(pkt(0xA2, r)) }
             queue.append(pkt(0xA6, lattEnd))
             queue.append(pkt(0xBD, [0x08]))
             queue.append(pkt(0xA1, [0x60, 0x00]))  // feed paper so the slip clears the cutter
@@ -137,7 +145,7 @@ final class Printer: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
                 t.cancel(); log("done sending")
                 sentAll = true
                 finishIfConfirmed()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 3) { exit(0) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3 + linger) { exit(0) }   // no answer came
                 return
             }
             if paused || !x.canSendWriteWithoutResponse { return }
