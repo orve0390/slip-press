@@ -1,0 +1,11 @@
+#!/bin/zsh
+# slip SLIP.txt [--preview] [--size s|m|l] [--font sans] [--bold] [--frame] [--no-date] [--copies N]
+# Renders a Slip Press slip with index.html in headless Chrome and prints it on the X5HP.
+DIR=${0:A:h}
+CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+FRAG=$(python3 -I "$DIR/slip.py" encode "$@") || exit 1
+P=$(mktemp -d)
+trap 'rm -rf "$P"' EXIT
+"$CHROME" --headless=new --disable-gpu --user-data-dir="$P" --timeout=2500 \
+  --dump-dom "file://$DIR/index.html#render=$FRAG" > "$P/dom.html" 2>/dev/null </dev/null
+python3 -I "$DIR/slip.py" finish "$P/dom.html" "$@"

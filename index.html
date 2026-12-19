@@ -299,9 +299,11 @@ Label: value
   const encodeSlip = () => b64url(new TextEncoder().encode(JSON.stringify(
     { t: src.value, f: state.font, z: state.size, d: state.date, fr: state.frame, l: state.dark })));
   let received = false;
-  if (location.hash.startsWith("#s=")) {
+  // #render=... is the same payload for the Mac /slip command: draw only, save nothing, dump the PNG into #dump.
+  const renderOnly = location.hash.startsWith("#render=");
+  if (location.hash.startsWith("#s=") || renderOnly) {
     try {
-      const s = location.hash.slice(3).replace(/-/g, "+").replace(/_/g, "/");
+      const s = location.hash.slice(location.hash.indexOf("=") + 1).replace(/-/g, "+").replace(/_/g, "/");
       const o = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(s), ch => ch.charCodeAt(0))));
       if (typeof o.t === "string" && o.t.length <= 20000) {
         src.value = o.t;
@@ -310,11 +312,11 @@ Label: value
         if (typeof o.d === "boolean") state.date = o.d;
         if (typeof o.fr === "boolean") state.frame = o.fr;
         if (["normal", "bold"].includes(o.l)) state.dark = o.l;
-        store.set("text", src.value); store.set("state", state);
-        received = true;
+        if (!renderOnly) { store.set("text", src.value); store.set("state", state); }
+        received = !renderOnly;
       }
     } catch {}
-    try { history.replaceState(null, "", location.pathname + location.search); } catch {}
+    if (!renderOnly) try { history.replaceState(null, "", location.pathname + location.search); } catch {}
   }
 
   // ---- templates ----
@@ -580,6 +582,10 @@ Label: value
     fit($("f-pass"), mm, 124); fit($("f-reg"), mm, 210);
     c.toBlob(b => { if (token === renderToken) lastBlob = b; }, "image/png");
     try { $("send").href = PRINT_URL + "#s=" + encodeSlip(); } catch {}
+    if (renderOnly) {
+      const pre = $("dump") || document.body.appendChild(Object.assign(document.createElement("pre"), { id: "dump" }));
+      pre.textContent = "SLIPMM=" + mm.toFixed(1) + "\nSLIPPNG=" + c.toDataURL("image/png");
+    }
   }
   let timer = null;
   function schedule() { clearTimeout(timer); timer = setTimeout(render, 120); }
