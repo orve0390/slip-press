@@ -1,0 +1,831 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Slip Press</title>
+<meta name="claude:search" content="A recipe slip maker for a small Bluetooth thermal printer. Add a photo, a screenshot or rough notes and Claude formats them into a compact slip with a title, value rows, steps and tables, previewed at real 53 mm size. Print it over Bluetooth or save it as an image, like a receipt printer for notebook inserts.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:ital,wght@0,400;0,600;1,400&family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Sans+Condensed:wght@600&display=swap">
+<style>
+/* Layout: two-panel workbench. Editor on the left, a true-scale 53 mm slip on a desk mat on the right. Stacks on phones. */
+:root {
+  --bg: #eef0ee;
+  --panel: #ffffff;
+  --ink: #1b1f1d;
+  --muted: #5f6763;
+  --line: #d5dad7;
+  --accent: #1f6a5c;
+  --accent-ink: #ffffff;
+  --mat: #2b302d;
+  --ok: #2f7a3f;
+  --warn: #a15c12;
+  --font-ui: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
+  --font-label: "IBM Plex Sans Condensed", "IBM Plex Sans", system-ui, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #151816; --panel: #1e2220; --ink: #e7ebe8; --muted: #9aa39e; --line: #333a36;
+    --accent: #5fb8a5; --accent-ink: #0d1412; --mat: #0c0e0d; --ok: #7cc98b; --warn: #e0a35c;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #151816; --panel: #1e2220; --ink: #e7ebe8; --muted: #9aa39e; --line: #333a36;
+  --accent: #5fb8a5; --accent-ink: #0d1412; --mat: #0c0e0d; --ok: #7cc98b; --warn: #e0a35c;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0;
+  background: var(--bg); color: var(--ink); font-family: var(--font-ui); font-size: 15px; line-height: 1.5;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 24px 40px;
+}
+.wrap { max-width: 1080px; margin: 0 auto; display: flex; flex-direction: column; gap: 20px; }
+header h1 { font-family: var(--font-label); font-size: 1.6rem; letter-spacing: .01em; margin: 0; text-wrap: balance; }
+header p { margin: 4px 0 0; color: var(--muted); max-width: 62ch; }
+.grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+@media (max-width: 820px) { .grid { grid-template-columns: minmax(0, 1fr); } }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.label { font-family: var(--font-label); font-size: .74rem; text-transform: uppercase; letter-spacing: .09em; color: var(--muted); }
+.templates { display: flex; flex-wrap: wrap; gap: 8px; }
+button, select { font: inherit; }
+.chip {
+  border: 1px solid var(--line); background: transparent; color: var(--ink); border-radius: 999px;
+  padding: 5px 12px; cursor: pointer; font-size: .88rem;
+}
+.chip:hover { border-color: var(--accent); }
+.chip[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+textarea {
+  width: 100%; min-height: 330px; resize: vertical; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--bg); color: var(--ink); padding: 12px; font-family: var(--font-mono); font-size: .92rem; line-height: 1.55;
+}
+textarea:focus-visible, button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.opts { display: flex; flex-wrap: wrap; gap: 14px 20px; align-items: center; }
+.opt { display: flex; align-items: center; gap: 8px; font-size: .9rem; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.seg button { border: 0; background: transparent; color: var(--ink); padding: 5px 11px; cursor: pointer; font-size: .86rem; }
+.seg button + button { border-left: 1px solid var(--line); }
+.seg button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); }
+details { font-size: .88rem; color: var(--muted); }
+details summary { cursor: pointer; color: var(--ink); }
+details code { font-family: var(--font-mono); font-size: .85rem; color: var(--ink); }
+.syntax { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin-top: 8px; }
+
+.mat { background: var(--mat); border-radius: 10px; padding: 28px 16px; display: flex; justify-content: center; min-height: 260px; }
+.slip {
+  /* 53 mm paper, 48.8 mm print area: margin is the unprinted edge */
+  width: 212px; max-width: 100%; background: #fbfbf9; padding: 8px 9px 14px;
+  box-shadow: 0 1px 0 rgba(0,0,0,.2), 0 10px 24px rgba(0,0,0,.35);
+  clip-path: polygon(0 4px, 4% 0, 8% 4px, 12% 0, 16% 4px, 20% 0, 24% 4px, 28% 0, 32% 4px, 36% 0, 40% 4px, 44% 0, 48% 4px, 52% 0, 56% 4px, 60% 0, 64% 4px, 68% 0, 72% 4px, 76% 0, 80% 4px, 84% 0, 88% 4px, 92% 0, 96% 4px, 100% 0, 100% calc(100% - 4px), 96% 100%, 92% calc(100% - 4px), 88% 100%, 84% calc(100% - 4px), 80% 100%, 76% calc(100% - 4px), 72% 100%, 68% calc(100% - 4px), 64% 100%, 60% calc(100% - 4px), 56% 100%, 52% calc(100% - 4px), 48% 100%, 44% calc(100% - 4px), 40% 100%, 36% calc(100% - 4px), 32% 100%, 28% calc(100% - 4px), 24% 100%, 20% calc(100% - 4px), 16% 100%, 12% calc(100% - 4px), 8% 100%, 4% calc(100% - 4px), 0 100%);
+}
+.slip img { display: block; width: 100%; height: auto; image-rendering: auto; }
+.facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.fact { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; min-width: 0; }
+.fact b { display: block; font-family: var(--font-mono); font-size: 1.05rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.fact span { font-size: .8rem; color: var(--muted); }
+.fit-ok { color: var(--ok); } .fit-warn { color: var(--warn); }
+.actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.btn { border: 1px solid var(--accent); background: var(--accent); color: var(--accent-ink); border-radius: 8px; padding: 9px 16px; cursor: pointer; font-weight: 600; }
+.btn.ghost { background: transparent; color: var(--accent); }
+.status { font-size: .86rem; color: var(--muted); min-height: 1.3em; }
+.howto { font-size: .88rem; color: var(--muted); margin: 0; padding-left: 1.2em; display: flex; flex-direction: column; gap: 3px; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+.ai { display: flex; flex-direction: column; gap: 10px; padding-bottom: 16px; border-bottom: 1px solid var(--line); }
+.drop { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; border: 1.5px dashed var(--line); border-radius: 8px; padding: 10px; }
+.drop.over { border-color: var(--accent); background: var(--bg); }
+.hint { font-size: .86rem; color: var(--muted); }
+.thumbs { display: flex; flex-wrap: wrap; gap: 8px; }
+.thumbs:empty { display: none; }
+.thumb { position: relative; width: 72px; height: 72px; border-radius: 6px; overflow: hidden; border: 1px solid var(--line); }
+.thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.thumb button { position: absolute; top: 2px; right: 2px; width: 26px; height: 26px; border-radius: 50%; border: 0; background: rgba(0,0,0,.65); color: #fff; cursor: pointer; font-size: 15px; line-height: 1; }
+textarea.notes { min-height: 84px; }
+.btn, .seg button, .chip { min-height: 40px; }
+.btn:disabled { opacity: .55; cursor: default; }
+a.btn { display: inline-flex; align-items: center; text-decoration: none; }
+</style>
+
+<div class="wrap">
+  <header>
+    <h1>Slip Press</h1>
+    <p>Turn a photo, a screenshot or rough notes into a recipe slip, preview it at real size, and print it straight to the X5HP on 53 mm thermal paper. Made for taping into a Traveler's Notebook.</p>
+  </header>
+
+  <div class="grid">
+    <section class="panel" aria-labelledby="edit-h">
+      <div class="ai" id="ai" hidden>
+        <div class="label">From a photo or notes</div>
+        <div class="drop" id="drop">
+          <input type="file" id="ai-file" accept="image/*" multiple hidden>
+          <button class="btn ghost" type="button" id="ai-pick">Add photo or screenshot</button>
+          <span class="hint" id="ai-hint">or paste or drop an image here</span>
+        </div>
+        <div class="thumbs" id="ai-thumbs"></div>
+        <label class="label" for="ai-notes">Rough notes (optional)</label>
+        <textarea id="ai-notes" class="notes" placeholder="18 g in, 36 out, 28 s, grind 12 on the Comandante, 93 degrees"></textarea>
+        <div class="actions">
+          <button class="btn" type="button" id="ai-go">Format slip</button>
+          <button class="btn ghost" type="button" id="ai-stop" hidden>Stop</button>
+          <button class="btn ghost" type="button" id="ai-undo" hidden>Undo</button>
+        </div>
+        <div class="status" id="ai-status" role="status" aria-live="polite"></div>
+      </div>
+
+      <div class="label" id="edit-h">Start from</div>
+      <div class="templates" id="templates"></div>
+
+      <label class="label" for="src">Slip text</label>
+      <textarea id="src" spellcheck="false"></textarea>
+
+      <div class="opts">
+        <div class="opt" id="dark-opt"><span class="label">Lines</span>
+          <div class="seg" id="dark-seg">
+            <button type="button" id="dark-normal" data-v="normal" aria-pressed="true">Normal</button>
+            <button type="button" id="dark-bold" data-v="bold" aria-pressed="false">Bold</button>
+          </div>
+        </div>
+      </div>
+      <div class="opts">
+        <div class="opt"><span class="label">Font</span>
+          <div class="seg" id="font-seg">
+            <button type="button" id="font-mono" data-v="mono" aria-pressed="true">Mono</button>
+            <button type="button" id="font-sans" data-v="sans" aria-pressed="false">Sans</button>
+          </div>
+        </div>
+        <div class="opt"><span class="label">Size</span>
+          <div class="seg" id="size-seg">
+            <button type="button" id="size-s" data-v="s" aria-pressed="false">S</button>
+            <button type="button" id="size-m" data-v="m" aria-pressed="true">M</button>
+            <button type="button" id="size-l" data-v="l" aria-pressed="false">L</button>
+          </div>
+        </div>
+        <label class="opt" for="opt-date"><input type="checkbox" id="opt-date" checked> Date stamp</label>
+        <label class="opt" for="opt-frame"><input type="checkbox" id="opt-frame"> Frame</label>
+      </div>
+
+      <details>
+        <summary>Formatting</summary>
+        <div class="syntax">
+          <code># Title</code><span>Big bold heading</span>
+          <code>## Section</code><span>Small uppercase label</span>
+          <code>Dose: 15 g</code><span>Label and value on one row with a dotted leader</span>
+          <code>- item</code><span>Bullet</span>
+          <code>1. step</code><span>Numbered step</span>
+          <code>&gt; note</code><span>Italic note</span>
+          <code>---</code><span>Dashed divider</span>
+          <code>| Time | To | Note |</code><span>Table row. Lines in a row make one table; the first is the header. Keep it to 3 or 4 short columns.</span>
+        </div>
+      </details>
+    </section>
+
+    <section class="panel" aria-labelledby="prev-h">
+      <div class="label" id="prev-h">Preview at real size</div>
+      <div class="mat"><div class="slip"><img id="out" alt="Rendered slip preview"></div></div>
+
+      <div class="facts">
+        <div class="fact"><b id="f-len">0 mm</b><span>Slip length</span></div>
+        <div class="fact"><b id="f-pass">–</b><span>Passport page (124 mm)</span></div>
+        <div class="fact"><b id="f-reg">–</b><span>Regular page (210 mm)</span></div>
+      </div>
+
+      <div class="actions">
+        <button class="btn" type="button" id="print">Print</button>
+        <a class="btn" id="send" href="#" target="_blank" rel="noopener" hidden>Send to printer</a>
+        <button class="btn ghost" type="button" id="save">Save PNG</button>
+        <button class="btn ghost" type="button" id="copy">Copy image</button>
+      </div>
+      <div class="status" id="status" role="status" aria-live="polite"></div>
+
+      <ol class="howto" id="howto-bt">
+        <li>Turn the printer on.</li>
+        <li>Tap Print and choose X5HP in the list. The page remembers it until you reload.</li>
+        <li>Needs Chrome or Edge, on a computer or an Android phone. If Print can't reach the printer, save the image and print it from the printer's own app.</li>
+      </ol>
+      <ol class="howto" id="howto-send" hidden>
+        <li>Turn the printer on.</li>
+        <li>Tap Send to printer. The print page opens in Chrome with this slip.</li>
+        <li>Tap Print there and choose X5HP. Claude pages can't use Bluetooth, so printing happens on that page.</li>
+      </ol>
+    </section>
+  </div>
+</div>
+
+<script>
+(() => {
+  // Layout runs in 576-unit space (full print width); draw() scales it to the printer's real dot width.
+  const W = 576, PAD = 20;
+  const SIZES = { s: 29, m: 34, l: 41 };
+  const PRINTER = { px: 384, dpi: 203.2 };   // X5HP, cat-printer protocol: 48 mm at 203 dpi
+  // X5HP reaches full black at heat 0x8000 and print speed changes nothing. Plain strokes read best on paper;
+  // Bold thickens them (tested: noticeably heavier, often too thick for body text).
+  const HEAT = 0x8000;
+  const INK = {
+    normal: { thresh: 128, growX: 0, growY: 0 },   // plain threshold
+    bold:   { thresh: 190, growX: 1, growY: 0 }    // grey edges count as black, strokes 1 dot wider
+  };
+  const printer = () => PRINTER;
+  const pxToMm = px => px / printer().dpi * 25.4;
+
+  const TEMPLATES = {
+    "Pour-over": `# V60, light roast
+## Recipe
+Coffee: 15 g
+Water: 250 g
+Ratio: 1:16.7
+Temp: 94 °C
+Grind: medium-fine
+---
+## Pours
+| Time | To | Note |
+| 0:00 | 45 g | Bloom |
+| 0:45 | 150 g | Slow spiral |
+| 1:15 | 250 g | Center pour |
+| 1:45 | done | Swirl gently |
+> Drawdown by 3:00. Sour? Grind finer. Bitter? Coarser.`,
+    "Espresso": `# Espresso, daily
+Dose in: 18 g
+Yield out: 36 g
+Time: 27–30 s
+Temp: 93 °C
+---
+## Dial-in
+- Fast and sour: grind finer
+- Slow and bitter: grind coarser
+- Thin body: try 19 g in
+> Beans roasted on:`,
+    "Recipe": `# Pasta al pomodoro
+## Serves 2
+Spaghetti: 200 g
+Passata: 400 g
+Garlic: 2 cloves
+Olive oil: 3 tbsp
+Basil: a handful
+---
+1. Warm oil and garlic on low heat
+2. Add passata and salt, simmer 15 min
+3. Cook pasta 1 min short of al dente
+4. Finish in the sauce with pasta water
+> Tear the basil in at the end.`,
+    "Blank": `# Title
+## Section
+Label: value
+- note`
+  };
+
+  const $ = id => document.getElementById(id);
+  const src = $("src"), out = $("out"), statusEl = $("status");
+  const state = { font: "mono", size: "m", date: true, frame: false, dark: "normal" };
+  let lastBlob = null, lastCanvas = null, renderToken = 0;
+
+  // ---- persisted draft (per-viewer convenience) ----
+  const store = {
+    get(k) { try { return JSON.parse(localStorage.getItem("slip:" + k)); } catch { return null; } },
+    set(k, v) { try { localStorage.setItem("slip:" + k, JSON.stringify(v)); } catch {} }
+  };
+  const saved = store.get("state");
+  if (saved && typeof saved === "object") Object.assign(state, saved);
+  delete state.printer;   // older saves had a printer choice
+  if (!["normal", "bold"].includes(state.dark)) state.dark = "normal";   // older saves used light/normal/dark
+  src.value = (typeof store.get("text") === "string" && store.get("text")) || TEMPLATES["Pour-over"];
+
+  // ---- handoff: a slip sent in the link (#s=...) from the Claude page, which can't use Bluetooth ----
+  // The part after # never leaves the browser, so the slip text isn't sent to the host.
+  const PRINT_URL = "https://orve0390.github.io/slip-press/";
+  const b64url = bytes => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const encodeSlip = () => b64url(new TextEncoder().encode(JSON.stringify(
+    { t: src.value, f: state.font, z: state.size, d: state.date, fr: state.frame, l: state.dark })));
+  let received = false;
+  if (location.hash.startsWith("#s=")) {
+    try {
+      const s = location.hash.slice(3).replace(/-/g, "+").replace(/_/g, "/");
+      const o = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(s), ch => ch.charCodeAt(0))));
+      if (typeof o.t === "string" && o.t.length <= 20000) {
+        src.value = o.t;
+        if (["mono", "sans"].includes(o.f)) state.font = o.f;
+        if (["s", "m", "l"].includes(o.z)) state.size = o.z;
+        if (typeof o.d === "boolean") state.date = o.d;
+        if (typeof o.fr === "boolean") state.frame = o.fr;
+        if (["normal", "bold"].includes(o.l)) state.dark = o.l;
+        store.set("text", src.value); store.set("state", state);
+        received = true;
+      }
+    } catch {}
+    try { history.replaceState(null, "", location.pathname + location.search); } catch {}
+  }
+
+  // ---- templates ----
+  const tWrap = $("templates");
+  Object.keys(TEMPLATES).forEach(name => {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "chip"; b.textContent = name; b.id = "tpl-" + name.toLowerCase().replace(/\W+/g, "-");
+    b.addEventListener("click", () => { src.value = TEMPLATES[name]; store.set("text", src.value); schedule(); src.focus(); });
+    tWrap.appendChild(b);
+  });
+
+  // ---- option controls ----
+  function bindSeg(segId, key) {
+    const seg = $(segId);
+    const sync = () => seg.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.v === state[key])));
+    seg.addEventListener("click", e => {
+      const b = e.target.closest("button"); if (!b) return;
+      state[key] = b.dataset.v; sync(); store.set("state", state); schedule();
+    });
+    sync();
+  }
+  bindSeg("font-seg", "font"); bindSeg("size-seg", "size");
+  bindSeg("dark-seg", "dark");
+  $("opt-date").checked = state.date; $("opt-frame").checked = state.frame;
+  $("opt-date").addEventListener("change", e => { state.date = e.target.checked; store.set("state", state); schedule(); });
+  $("opt-frame").addEventListener("change", e => { state.frame = e.target.checked; store.set("state", state); schedule(); });
+  src.addEventListener("input", () => { store.set("text", src.value); schedule(); });
+
+  // ---- layout ----
+  function fonts() {
+    const base = SIZES[state.size];
+    const fam = state.font === "mono" ? '"IBM Plex Mono", Menlo, monospace' : '"IBM Plex Sans", "Helvetica Neue", Arial, sans-serif';
+    return {
+      base,
+      body: `400 ${base}px ${fam}`,
+      bold: `600 ${base}px ${fam}`,
+      italic: `italic 400 ${base}px ${fam}`,
+      title: `700 ${Math.round(base * 1.55)}px "IBM Plex Sans", "Helvetica Neue", Arial, sans-serif`,
+      label: `600 ${Math.round(base * 0.74)}px "IBM Plex Sans Condensed", "IBM Plex Sans", Arial, sans-serif`,
+      small: `400 ${Math.round(base * 0.68)}px "IBM Plex Mono", Menlo, monospace`,
+      titleSize: Math.round(base * 1.55), labelSize: Math.round(base * 0.74), smallSize: Math.round(base * 0.68)
+    };
+  }
+
+  function wrap(ctx, text, font, maxW) {
+    ctx.font = font;
+    const words = text.split(/\s+/).filter(Boolean), lines = [];
+    let cur = "";
+    for (let w of words) {
+      while (ctx.measureText(w).width > maxW) {           // break very long words
+        let i = w.length; while (i > 1 && ctx.measureText(w.slice(0, i)).width > maxW) i--;
+        if (cur) { lines.push(cur); cur = ""; }
+        lines.push(w.slice(0, i)); w = w.slice(i);
+      }
+      const t = cur ? cur + " " + w : w;
+      if (ctx.measureText(t).width <= maxW) cur = t; else { lines.push(cur); cur = w; }
+    }
+    if (cur) lines.push(cur);
+    return lines.length ? lines : [""];
+  }
+
+  // Table: first row is the header. Columns sized to content, scaled to the print width, cells wrap.
+  function tableOps(ctx, tbl, F, ops, x0, maxW, y) {
+    const fam = state.font === "mono" ? '"IBM Plex Mono", Menlo, monospace' : '"IBM Plex Sans", "Helvetica Neue", Arial, sans-serif';
+    const ts = Math.round(F.base * 0.9);
+    const fBody = `400 ${ts}px ${fam}`, fHead = `600 ${ts}px ${fam}`;
+    const tlh = Math.round(ts * 1.28), cp = 8, vp = 7;
+    const nc = Math.max(...tbl.map(r => r.length));
+    tbl = tbl.map(r => { const c = r.slice(); while (c.length < nc) c.push(""); return c; });
+
+    const nat = Array(nc).fill(0), minW = Array(nc).fill(0);
+    tbl.forEach((r, ri) => r.forEach((cell, ci) => {
+      ctx.font = ri === 0 ? fHead : fBody;
+      nat[ci] = Math.max(nat[ci], ctx.measureText(cell).width + cp * 2);
+      const longest = Math.max(0, ...cell.split(/\s+/).map(w => ctx.measureText(w).width));
+      minW[ci] = Math.max(minW[ci], Math.min(longest + cp * 2, maxW / nc));
+    }));
+    const sum = nat.reduce((a, b) => a + b, 0);
+    let w = nat.map(n => n * maxW / sum);
+    if (sum > maxW) {                       // too wide: protect each column's longest word, take space from the others
+      w = nat.map((n, ci) => Math.max(minW[ci], n * maxW / sum));
+      let over = w.reduce((a, b) => a + b, 0) - maxW;
+      while (over > 0.5) {
+        const flex = w.map((v, ci) => v - minW[ci]); const tot = flex.reduce((a, b) => a + b, 0);
+        if (tot <= 0) break;
+        w = w.map((v, ci) => v - over * flex[ci] / tot);
+        over = w.reduce((a, b) => a + b, 0) - maxW;
+      }
+    }
+    const xs = []; let acc = x0; w.forEach(v => { xs.push(acc); acc += v; });
+    const x1 = x0 + maxW;
+
+    y += 6;
+    ops.push({ t: "rule", x0, x1, y, w: 3 });
+    tbl.forEach((r, ri) => {
+      const font = ri === 0 ? fHead : fBody;
+      const cells = r.map((cell, ci) => wrap(ctx, cell, font, Math.max(10, w[ci] - cp * 2)));
+      const nLines = Math.max(...cells.map(c => c.length));
+      cells.forEach((lines, ci) => lines.forEach((l, li) => {
+        ops.push({ t: "text", font, x: xs[ci] + (ci === 0 ? 0 : cp), y: y + vp + ts + li * tlh - 2, s: l });
+      }));
+      y += vp * 2 + nLines * tlh;
+      if (ri === 0) ops.push({ t: "rule", x0, x1, y, w: 3 });
+      else if (ri < tbl.length - 1) ops.push({ t: "dots", x0, x1, y });
+    });
+    ops.push({ t: "rule", x0, x1, y, w: 3 });
+    return y + Math.round(tlh * 0.5);
+  }
+
+  function layout(ctx, text) {
+    const F = fonts(), ops = [];
+    const inset = state.frame ? 18 : 0;
+    const x0 = PAD + inset, x1 = W - PAD - inset, maxW = x1 - x0;
+    const lh = Math.round(F.base * 1.32);
+    let y = PAD + inset + (state.frame ? 6 : 0);
+    let prevBlank = true;
+
+    const rows = text.replace(/\r/g, "").split("\n");
+    for (let i = 0; i < rows.length; i++) {
+      const line = rows[i].trim();
+      if (!line) { if (!prevBlank) y += Math.round(lh * 0.5); prevBlank = true; continue; }
+      prevBlank = false;
+      let m;
+      if (line.startsWith("|")) {
+        const tbl = [];
+        while (i < rows.length && rows[i].trim().startsWith("|")) {
+          const r = rows[i].trim();
+          if (!/^\|[\s:|-]+\|?$/.test(r)) tbl.push(r.replace(/^\|/, "").replace(/\|$/, "").split("|").map(c => c.trim()));
+          i++;
+        }
+        i--;
+        if (tbl.length) y = tableOps(ctx, tbl, F, ops, x0, maxW, y);
+        continue;
+      }
+      if (line.startsWith("# ")) {
+        const tl = Math.round(F.titleSize * 1.15);
+        for (const l of wrap(ctx, line.slice(2), F.title, maxW)) { ops.push({ t: "text", font: F.title, x: x0, y: y + F.titleSize, s: l }); y += tl; }
+        y += Math.round(lh * 0.35);
+      } else if (line.startsWith("## ")) {
+        y += Math.round(lh * 0.25);
+        const s = line.slice(3).toUpperCase();
+        for (const l of wrap(ctx, s, F.label, maxW)) { ops.push({ t: "text", font: F.label, x: x0, y: y + F.labelSize, s: l, ls: 3 }); y += Math.round(F.labelSize * 1.3); }
+        y += Math.round(lh * 0.2);
+      } else if (/^-{3,}$/.test(line)) {
+        y += Math.round(lh * 0.4);
+        ops.push({ t: "dash", x0, x1, y }); y += Math.round(lh * 0.6);
+      } else if (line.startsWith("> ")) {
+        const yStart = y;
+        for (const l of wrap(ctx, line.slice(2), F.italic, maxW - 18)) { ops.push({ t: "text", font: F.italic, x: x0 + 18, y: y + F.base, s: l }); y += lh; }
+        ops.push({ t: "bar", x: x0 + 3, y0: yStart + 6, y1: y - 4 });
+      } else if ((m = line.match(/^[-*•]\s+(.*)$/))) {
+        ctx.font = F.body; const ind = Math.round(ctx.measureText("– ").width) + 4;
+        const ls = wrap(ctx, m[1], F.body, maxW - ind);
+        ops.push({ t: "dot", x: x0 + 6, y: y + F.base * 0.62, r: Math.max(3, F.base * 0.11) });
+        ls.forEach(l => { ops.push({ t: "text", font: F.body, x: x0 + ind, y: y + F.base, s: l }); y += lh; });
+      } else if ((m = line.match(/^(\d+)[.)]\s+(.*)$/))) {
+        ctx.font = F.bold; const ind = Math.round(ctx.measureText("00 ").width);
+        ops.push({ t: "text", font: F.bold, x: x0, y: y + F.base, s: m[1] });
+        wrap(ctx, m[2], F.body, maxW - ind).forEach(l => { ops.push({ t: "text", font: F.body, x: x0 + ind, y: y + F.base, s: l }); y += lh; });
+      } else if ((m = line.match(/^([^:]{1,22}):\s*(.*)$/)) && !/^https?$/i.test(m[1])) {
+        const key = m[1].trim(), val = m[2].trim();
+        ctx.font = F.body; const kw = ctx.measureText(key).width;
+        ctx.font = F.bold; const vw = ctx.measureText(val).width;
+        if (!val) {
+          ops.push({ t: "text", font: F.body, x: x0, y: y + F.base, s: key });
+          ops.push({ t: "leader", xa: x0 + kw + 10, xb: x1, y: y + F.base - 4 });
+          y += lh;
+        } else if (kw + vw + 30 <= maxW) {
+          ops.push({ t: "text", font: F.body, x: x0, y: y + F.base, s: key });
+          ops.push({ t: "text", font: F.bold, x: x1, y: y + F.base, s: val, align: "right" });
+          ops.push({ t: "leader", xa: x0 + kw + 10, xb: x1 - vw - 10, y: y + F.base - 4 });
+          y += lh;
+        } else {
+          ops.push({ t: "text", font: F.body, x: x0, y: y + F.base, s: key }); y += lh;
+          wrap(ctx, val, F.bold, maxW - 24).forEach(l => { ops.push({ t: "text", font: F.bold, x: x0 + 24, y: y + F.base, s: l }); y += lh; });
+        }
+      } else {
+        wrap(ctx, line, F.body, maxW).forEach(l => { ops.push({ t: "text", font: F.body, x: x0, y: y + F.base, s: l }); y += lh; });
+      }
+    }
+
+    if (state.date) {
+      y += Math.round(lh * 0.5);
+      const d = new Date();
+      const stamp = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+      ops.push({ t: "text", font: F.small, x: x1, y: y + F.smallSize, s: stamp, align: "right" });
+      y += Math.round(F.smallSize * 1.4);
+    }
+    y += PAD + inset;
+    return { ops, h: Math.max(y, 120), frame: state.frame ? { x: PAD, y: PAD, w: W - PAD * 2, h: y - PAD * 2 } : null };
+  }
+
+  function draw(text) {
+    const probe = document.createElement("canvas").getContext("2d");
+    const L = layout(probe, text);
+    const k = printer().px / W;
+    const c = document.createElement("canvas");
+    c.width = printer().px; c.height = Math.ceil(L.h * k);
+    const ctx = c.getContext("2d");
+    ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, c.width, c.height);
+    ctx.scale(k, k);
+    ctx.fillStyle = "#000"; ctx.strokeStyle = "#000"; ctx.textBaseline = "alphabetic";
+    for (const o of L.ops) {
+      if (o.t === "text") {
+        ctx.font = o.font; ctx.textAlign = o.align || "left";
+        if ("letterSpacing" in ctx) ctx.letterSpacing = (o.ls || 0) + "px";
+        ctx.fillText(o.s, o.x, o.y);
+        if ("letterSpacing" in ctx) ctx.letterSpacing = "0px";
+      } else if (o.t === "dash") {
+        ctx.lineWidth = 3; ctx.setLineDash([12, 9]); ctx.beginPath(); ctx.moveTo(o.x0, o.y); ctx.lineTo(o.x1, o.y); ctx.stroke(); ctx.setLineDash([]);
+      } else if (o.t === "leader") {
+        if (o.xb - o.xa > 12) { for (let x = o.xa; x < o.xb; x += 11) { ctx.fillRect(Math.round(x), Math.round(o.y), 3, 3); } }
+      } else if (o.t === "dot") {
+        ctx.beginPath(); ctx.arc(o.x, o.y, o.r, 0, Math.PI * 2); ctx.fill();
+      } else if (o.t === "rule") {
+        ctx.fillRect(o.x0, Math.round(o.y - o.w / 2), o.x1 - o.x0, o.w);
+      } else if (o.t === "dots") {
+        for (let x = o.x0; x < o.x1; x += 8) ctx.fillRect(Math.round(x), Math.round(o.y - 1), 2, 2);
+      } else if (o.t === "bar") {
+        ctx.fillRect(o.x, o.y0, 4, Math.max(0, o.y1 - o.y0));
+      }
+    }
+    if (L.frame) { ctx.lineWidth = 4; ctx.strokeRect(L.frame.x, L.frame.y, L.frame.w, L.frame.h); }
+    return toMono(c);
+  }
+
+  // Thermal printers print black or nothing: threshold so the preview shows exactly what prints.
+  function toMono(c) {
+    const ink = INK[state.dark] || INK.normal, w = c.width, h = c.height;
+    const ctx = c.getContext("2d"), img = ctx.getImageData(0, 0, w, h), d = img.data;
+    let on = new Uint8Array(w * h);
+    for (let p = 0; p < w * h; p++) on[p] = (d[p * 4] * 0.299 + d[p * 4 + 1] * 0.587 + d[p * 4 + 2] * 0.114) < ink.thresh ? 1 : 0;
+    for (let n = 0; n < ink.growX; n++) {            // embolden: each black dot also blackens its right neighbour
+      const nx = on.slice();
+      for (let y = 0; y < h; y++) for (let x = 1; x < w; x++) if (on[y * w + x - 1]) nx[y * w + x] = 1;
+      on = nx;
+    }
+    for (let n = 0; n < ink.growY; n++) {            // ...and the dot below
+      const ny = on.slice();
+      for (let y = 1; y < h; y++) for (let x = 0; x < w; x++) if (on[(y - 1) * w + x]) ny[y * w + x] = 1;
+      on = ny;
+    }
+    for (let p = 0; p < w * h; p++) { const v = on[p] ? 0 : 255; d[p * 4] = d[p * 4 + 1] = d[p * 4 + 2] = v; d[p * 4 + 3] = 255; }
+    ctx.putImageData(img, 0, 0);
+    return c;
+  }
+
+  function fit(el, mm, limit) {
+    const ok = mm <= limit - 10;
+    el.textContent = ok ? "Fits" : (mm <= limit ? "Tight" : "Too long");
+    el.className = ok ? "fit-ok" : "fit-warn";
+  }
+
+  async function render() {
+    const token = ++renderToken;
+    try { await Promise.all(["400 30px 'IBM Plex Mono'", "600 30px 'IBM Plex Mono'", "italic 400 30px 'IBM Plex Mono'", "400 30px 'IBM Plex Sans'", "600 30px 'IBM Plex Sans'", "700 30px 'IBM Plex Sans'", "600 30px 'IBM Plex Sans Condensed'"].map(f => document.fonts.load(f))); } catch {}
+    if (token !== renderToken) return;
+    const c = draw(src.value);
+    lastCanvas = c;
+    out.src = c.toDataURL("image/png");
+    const mm = pxToMm(c.height);
+    $("f-len").textContent = Math.round(mm) + " mm";
+    fit($("f-pass"), mm, 124); fit($("f-reg"), mm, 210);
+    c.toBlob(b => { if (token === renderToken) lastBlob = b; }, "image/png");
+    try { $("send").href = PRINT_URL + "#s=" + encodeSlip(); } catch {}
+  }
+  let timer = null;
+  function schedule() { clearTimeout(timer); timer = setTimeout(render, 120); }
+
+  function fileName() {
+    const t = (src.value.match(/^#\s+(.+)$/m) || [, "slip"])[1];
+    return t.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) + ".png";
+  }
+  const say = msg => { statusEl.textContent = msg; };
+
+  // ---- save: the Claude page's downloads capability when hosted there, else a normal browser download ----
+  const hasClaude = !!(window.claude && window.claude.use);
+  let downloads = null;
+  if (hasClaude) window.claude.use("downloads").then(d => { downloads = d; }).catch(() => {});
+  const framed = window.top !== window.self;
+
+  // Inside a Claude page Bluetooth is blocked: offer the hand-off to the print page instead of Print.
+  if (hasClaude) {
+    $("print").hidden = true; $("send").hidden = false;
+    $("howto-bt").hidden = true; $("howto-send").hidden = false;
+  }
+  if (received) say("Slip received. Turn the printer on and tap Print.");
+
+  $("save").addEventListener("click", async () => {
+    if (!lastBlob) { say("Still rendering. Try again in a moment."); return; }
+    if (downloads) {
+      try { await downloads.save({ filename: fileName(), data: lastBlob }); say("Saved " + fileName() + "."); }
+      catch (e) {
+        const code = e && e.code;
+        if (code === "declined") say("Not saved.");
+        else if (code === "rate_limited") say("A save is already waiting for your answer.");
+        else if (code === "host_unavailable") say("This app can't save files. Open the page in Chrome, or long-press the preview to save it.");
+        else say("Couldn't save here. Long-press or right-click the preview to save it.");
+      }
+      return;
+    }
+    if (framed) { say("Long-press or right-click the preview to save it."); return; }
+    const url = URL.createObjectURL(lastBlob);
+    const a = document.createElement("a");
+    a.href = url; a.download = fileName();
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+    say("Saved " + fileName() + ".");
+  });
+
+  $("copy").addEventListener("click", async () => {
+    try {
+      if (!lastBlob || !window.ClipboardItem) throw new Error("no");
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": lastBlob })]);
+      say("Image copied. Paste it into Notes or Messages to send it to your phone.");
+    } catch { say("Copying images isn't allowed here. Use Save PNG or right-click the preview."); }
+  });
+
+  // ---- direct print: AE30 "cat printer" protocol ----
+  const uuid = n => `0000${n}-0000-1000-8000-00805f9b34fb`;
+  const SVC = uuid("ae30"), ADV = uuid("af30"), TX = uuid("ae01"), RX = uuid("ae02");
+  const CRC = Array.from({ length: 256 }, (_, i) => { let c = i; for (let j = 0; j < 8; j++) c = c & 0x80 ? ((c << 1) ^ 0x07) & 0xff : (c << 1) & 0xff; return c; });
+  const crc8 = data => data.reduce((c, b) => CRC[c ^ b], 0);
+  const pkt = (cmd, data) => new Uint8Array([0x51, 0x78, cmd, 0x00, data.length & 0xff, data.length >> 8, ...data, crc8(data), 0xff]);
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  let bt = null;
+
+  async function connectPrinter() {
+    if (bt && bt.device.gatt.connected) return bt;
+    const device = bt ? bt.device : await navigator.bluetooth.requestDevice({
+      filters: [{ services: [ADV] }, { namePrefix: "X5" }], optionalServices: [SVC]
+    });
+    say("Connecting to " + (device.name || "printer") + "…");
+    const server = await device.gatt.connect();
+    const svc = await server.getPrimaryService(SVC);
+    const tx = await svc.getCharacteristic(TX), rx = await svc.getCharacteristic(RX);
+    const b = { device, tx, paused: false };
+    rx.addEventListener("characteristicvaluechanged", e => {
+      const dv = e.target.value, v = new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength);
+      if (v[0] === 0x51 && v[1] === 0x78 && v[2] === 0xae) b.paused = v[6] === 1;   // printer buffer full / ready
+    });
+    await rx.startNotifications();
+    return (bt = b);
+  }
+
+  async function write(b, data) {
+    while (b.paused) await sleep(20);
+    if (b.tx.writeValueWithoutResponse) await b.tx.writeValueWithoutResponse(data);
+    else await b.tx.writeValue(data);
+    await sleep(6);
+  }
+
+  function rowsOf(c) {
+    const w = c.width, h = c.height, d = c.getContext("2d").getImageData(0, 0, w, h).data, rows = [];
+    for (let y = 0; y < h; y++) {
+      const row = new Array(w >> 3).fill(0);
+      for (let x = 0; x < w; x++) if (d[(y * w + x) * 4] < 128) row[x >> 3] |= 1 << (x & 7);   // LSB = leftmost dot
+      rows.push(row);
+    }
+    return rows;
+  }
+
+  let printing = false;
+  $("print").addEventListener("click", async () => {
+    if (printing) return;
+    if (!navigator.bluetooth) { say("Bluetooth isn't available here. Save the image and print it from the printer's app, or open the page in Chrome or Edge."); return; }
+    if (!lastCanvas) { say("Still rendering. Try again in a moment."); return; }
+    printing = true; $("print").disabled = true;
+    try {
+      const b = await connectPrinter();
+      const rows = rowsOf(lastCanvas), e = HEAT;
+      say("Printing…");
+      for (const p of [pkt(0xa3, [0]), pkt(0xa4, [0x33]), pkt(0xbd, [0x20]), pkt(0xaf, [e & 0xff, e >> 8]),
+                       pkt(0xbe, [1]), pkt(0xa9, [0]), pkt(0xa6, [0xaa, 0x55, 0x17, 0x38, 0x44, 0x5f, 0x5f, 0x5f, 0x44, 0x38, 0x2c])]) await write(b, p);
+      for (let i = 0; i < rows.length; i++) {
+        await write(b, pkt(0xa2, rows[i]));
+        if (i % 40 === 0) say("Printing… " + Math.round(i / rows.length * 100) + "%");
+      }
+      for (const p of [pkt(0xa6, [0xaa, 0x55, 0x17, 0, 0, 0, 0, 0, 0, 0, 0x17]), pkt(0xbd, [0x08]), pkt(0xa1, [0x60, 0x00]), pkt(0xa3, [0])]) await write(b, p);
+      say("Printed " + Math.round(pxToMm(lastCanvas.height)) + " mm slip.");
+    } catch (err) {
+      if (err && err.name === "NotFoundError") say("No printer chosen.");
+      else if (err && (err.name === "SecurityError" || err.name === "NotAllowedError") && !bt)
+        say("This page isn't allowed to use Bluetooth here. Save the image and print it from the printer's app.");
+      else { say("Print failed: " + (err && err.message ? err.message : err) + ". Check the printer is on, then try again."); bt = null; }
+    } finally { printing = false; $("print").disabled = false; }
+  });
+
+  // ---- format from a photo or rough notes (only inside a Claude page, which provides `sample`) ----
+  const SLIP_RULES = `You format recipes and notes into a slip for a small thermal printer. The paper is 48 mm wide, about 24 characters per line at normal size, and the slip should fit a 124 mm notebook page (aim for 25 lines or fewer).
+
+Write the slip in this markup and nothing else:
+# Title            one short title, under 24 characters
+## Section         a small section label (Recipe, Steps, Pours, Notes)
+Label: value       one fact per line; label under 18 characters, value short (15 g, 94 °C, medium-fine)
+1. step            numbered steps, each one short line where possible
+- item             bullets for lists or tips
+> note             one italic note for the most useful tip
+---                a dashed divider between parts
+| A | B | C |      a table for timed sequences only; first row is the header; at most 3 short columns
+
+Rules:
+- Use only facts present in the material. Never invent quantities, times or temperatures; leave out what you can't read.
+- Keep the language of the material.
+- Prefer Label: value rows for quantities and settings, steps for actions.
+- Cut filler, stories and brand names unless they matter for the recipe.
+- No bold, no code fences, no commentary before or after. Start with "# ".`;
+
+  const aiEl = $("ai"), aiStatus = $("ai-status"), aiNotes = $("ai-notes"), aiThumbs = $("ai-thumbs");
+  const aiSay = msg => { aiStatus.textContent = msg; };
+  let sample = null, imgLimits = null, images = [], undoText = null, ctl = null, aiOff = false;
+
+  function drawThumbs() {
+    aiThumbs.textContent = "";
+    images.forEach((blob, i) => {
+      const box = document.createElement("div"); box.className = "thumb";
+      const im = document.createElement("img"); im.alt = "Photo " + (i + 1); im.src = URL.createObjectURL(blob);
+      im.onload = () => URL.revokeObjectURL(im.src);
+      const x = document.createElement("button"); x.type = "button"; x.textContent = "×"; x.setAttribute("aria-label", "Remove photo " + (i + 1));
+      x.addEventListener("click", () => { images.splice(i, 1); drawThumbs(); });
+      box.append(im, x); aiThumbs.appendChild(box);
+    });
+  }
+  function addImages(list) {
+    if (!imgLimits) { aiSay("Photos can't be sent from here. Type the recipe as notes instead."); return; }
+    for (const f of list) {
+      if (!f.type.startsWith("image/")) continue;
+      if (imgLimits.mediaTypes && !imgLimits.mediaTypes.includes(f.type)) { aiSay("That image type isn't supported. Use a JPEG or PNG screenshot."); continue; }
+      if (images.length >= imgLimits.maxCount) { aiSay("Up to " + imgLimits.maxCount + " photos at a time."); break; }
+      images.push(f);
+    }
+    drawThumbs();
+  }
+
+  $("ai-pick").addEventListener("click", () => $("ai-file").click());
+  $("ai-file").addEventListener("change", e => { addImages(e.target.files); e.target.value = ""; });
+  const drop = $("drop");
+  drop.addEventListener("dragover", e => { e.preventDefault(); drop.classList.add("over"); });
+  drop.addEventListener("dragleave", () => drop.classList.remove("over"));
+  drop.addEventListener("drop", e => { e.preventDefault(); drop.classList.remove("over"); addImages(e.dataTransfer.files); });
+  document.addEventListener("paste", e => {
+    if (aiEl.hidden) return;
+    const files = [...(e.clipboardData ? e.clipboardData.files : [])].filter(f => f.type.startsWith("image/"));
+    if (files.length) { e.preventDefault(); addImages(files); }
+  });
+
+  const clean = t => t.replace(/^\s*```[a-z]*\s*\n?/i, "").replace(/\n?```\s*$/, "").replace(/\*\*(.+?)\*\*/g, "$1").trim();
+  const ERR = {
+    not_granted: "Claude wasn't allowed for this page, so formatting is off.",
+    sampling_disabled: "Claude isn't available on this account.",
+    rate_limited: "Too many requests right now. Wait a little and try again.",
+    session_expired: "Sign in to Claude again, then try again.",
+    image_rejected: "That photo couldn't be read. Try a smaller or clearer one.",
+    images_unavailable: "Photos can't be sent from here. Type the recipe as notes instead.",
+    refused: "Claude declined that input. Try different material.",
+    empty_completion: "Nothing came back. Try a clearer photo or more notes.",
+    prompt_too_large: "The notes are too long. Paste a shorter part."
+  };
+
+  $("ai-go").addEventListener("click", async () => {
+    const notes = aiNotes.value.trim();
+    if (!images.length && !notes) { aiSay("Add a photo or type some notes first."); return; }
+    undoText = src.value;
+    ctl = new AbortController();
+    $("ai-go").disabled = true; $("ai-stop").hidden = false; $("ai-undo").hidden = true;
+    aiSay("Thinking…");
+    const prompt = SLIP_RULES + "\n\nMaterial to format:\n" +
+      (images.length ? `- ${images.length} attached photo(s) or screenshot(s) of the recipe.\n` : "") +
+      (notes ? "- Notes from the user:\n" + notes.slice(0, 6000) + "\n" : "") +
+      "\nReply with the slip markup only.";
+    let got = false;
+    try {
+      const { text, truncated } = await sample(prompt, {
+        signal: ctl.signal,
+        images: images.length ? images : undefined,
+        onText: ({ text }) => { got = true; src.value = clean(text); schedule(); aiSay("Writing…"); }
+      });
+      src.value = clean(text); store.set("text", src.value); schedule();
+      aiSay(truncated ? "The slip was cut short. Check the end, or try with less material." : "Done. Check the slip, edit anything, then print.");
+      $("ai-undo").hidden = false;
+    } catch (e) {
+      const code = e && e.code;
+      if (e && e.text && code !== "refused") { src.value = clean(e.text); schedule(); $("ai-undo").hidden = false; }
+      else if (got || code === "refused") { src.value = undoText; schedule(); }
+      if (code === "cancelled") aiSay("Stopped.");
+      else if (code === "not_granted" || code === "sampling_disabled" || code === "not_declared") { aiSay(ERR[code] || ERR.not_granted); aiOff = true; }
+      else aiSay(ERR[code] || "Something went wrong. Try again.");
+    } finally {
+      $("ai-go").disabled = aiOff;
+      $("ai-stop").hidden = true; ctl = null;
+    }
+  });
+  $("ai-stop").addEventListener("click", () => { if (ctl) ctl.abort(); });
+  $("ai-undo").addEventListener("click", () => {
+    if (undoText === null) return;
+    src.value = undoText; store.set("text", src.value); schedule();
+    undoText = null; $("ai-undo").hidden = true; aiSay("Restored the previous slip.");
+  });
+
+  if (hasClaude) {
+    window.claude.use("sample").then(async s => {
+      if (!s) return;
+      sample = s;
+      try { imgLimits = (await s.limits()).images || null; } catch { imgLimits = null; }
+      if (!imgLimits) { drop.hidden = true; }
+      else $("ai-file").accept = (imgLimits.mediaTypes || ["image/*"]).join(",");
+      aiEl.hidden = false;
+    }).catch(() => {});
+  }
+
+  render();
+})();
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('#ai-notes').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
