@@ -5,6 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Slip Press</title>
 <meta name="claude:search" content="A recipe slip maker for a small Bluetooth thermal printer. Add a photo, a screenshot or rough notes and Claude formats them into a compact slip with a title, value rows, steps and tables, previewed at real 53 mm size. Print it over Bluetooth or save it as an image, like a receipt printer for notebook inserts.">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#1f6a5c">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:ital,wght@0,400;0,600;1,400&family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Sans+Condensed:wght@600&display=swap">
 <style>
@@ -651,34 +655,20 @@ Label: value
     const server = await device.gatt.connect();
     const svc = await server.getPrimaryService(SVC);
     const tx = await svc.getCharacteristic(TX), rx = await svc.getCharacteristic(RX);
-    const b = { device, tx, paused: false, waiters: [] };
+    const b = { device, tx, paused: false };
     rx.addEventListener("characteristicvaluechanged", e => {
       const dv = e.target.value, v = new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength);
-      if (v[0] !== 0x51 || v[1] !== 0x78) return;
-      if (v[2] === 0xae) b.paused = v[6] === 1;   // printer buffer full / ready
-      b.waiters = b.waiters.filter(w => { if (w.cmd === v[2]) { w.done(); return false; } return true; });
+      if (v[0] === 0x51 && v[1] === 0x78 && v[2] === 0xae) b.paused = v[6] === 1;   // printer buffer full / ready
     });
     await rx.startNotifications();
-    await sleep(300);
     return (bt = b);
   }
 
-  async function write(b, data, gap = 30) {
+  async function write(b, data) {
     while (b.paused) await sleep(20);
     if (b.tx.writeValueWithoutResponse) await b.tx.writeValueWithoutResponse(data);
     else await b.tx.writeValue(data);
-    await sleep(gap);
-  }
-
-  // Ask for the printer's state and wait for its answer. The printer handles commands in order, so an answer
-  // proves everything sent before it arrived: nothing is still queued in the browser or lost on the way.
-  function sync(b, ms = 2500) {
-    return new Promise(res => {
-      const w = { cmd: 0xa3, done: () => { clearTimeout(t); res(true); } };
-      const t = setTimeout(() => { b.waiters = b.waiters.filter(x => x !== w); res(false); }, ms);
-      b.waiters.push(w);
-      write(b, pkt(0xa3, [0]), 0).catch(() => {});
-    });
+    await sleep(6);
   }
 
   function rowsOf(c) {
@@ -701,25 +691,13 @@ Label: value
       const b = await connectPrinter();
       const rows = rowsOf(lastCanvas), e = HEAT;
       say("Printing…");
-      // Chrome drops write-without-response packets it can't pass on in time: on the Mac that lost lines,
-      // on Android it lost the heat setting (faint print). So: send the setup, confirm the printer got it,
-      // then send lines at a steady pace (pace doesn't affect darkness) and re-confirm every 40 lines.
-      const heat = [pkt(0xaf, [e & 0xff, e >> 8]), pkt(0xbe, [1])];
-      let ok = false;
-      for (let attempt = 0; attempt < 3 && !ok; attempt++) {
-        for (const p of [pkt(0xa4, [0x33]), pkt(0xbd, [0x20]), ...heat, pkt(0xa9, [0]), ...heat]) await write(b, p, 60);
-        ok = await sync(b);
-      }
-      if (!ok) throw new Error("the printer didn't answer");
-      await write(b, pkt(0xa6, [0xaa, 0x55, 0x17, 0x38, 0x44, 0x5f, 0x5f, 0x5f, 0x44, 0x38, 0x2c]), 60);
+      for (const p of [pkt(0xa3, [0]), pkt(0xa4, [0x33]), pkt(0xbd, [0x20]), pkt(0xaf, [e & 0xff, e >> 8]),
+                       pkt(0xbe, [1]), pkt(0xa9, [0]), pkt(0xa6, [0xaa, 0x55, 0x17, 0x38, 0x44, 0x5f, 0x5f, 0x5f, 0x44, 0x38, 0x2c])]) await write(b, p);
       for (let i = 0; i < rows.length; i++) {
         await write(b, pkt(0xa2, rows[i]));
-        if (i % 40 === 39) {
-          say("Printing… " + Math.round(i / rows.length * 100) + "%");
-          if (!(await sync(b))) say("Printing… " + Math.round(i / rows.length * 100) + "% (printer slow to answer)");
-        }
+        if (i % 40 === 0) say("Printing… " + Math.round(i / rows.length * 100) + "%");
       }
-      for (const p of [pkt(0xa6, [0xaa, 0x55, 0x17, 0, 0, 0, 0, 0, 0, 0, 0x17]), pkt(0xbd, [0x08]), pkt(0xa1, [0x60, 0x00]), pkt(0xa3, [0])]) await write(b, p, 60);
+      for (const p of [pkt(0xa6, [0xaa, 0x55, 0x17, 0, 0, 0, 0, 0, 0, 0, 0x17]), pkt(0xbd, [0x08]), pkt(0xa1, [0x60, 0x00]), pkt(0xa3, [0])]) await write(b, p);
       say("Printed " + Math.round(pxToMm(lastCanvas.height)) + " mm slip.");
     } catch (err) {
       if (err && err.name === "NotFoundError") say("No printer chosen.");
@@ -853,5 +831,10 @@ Rules:
 
   render();
 })();
+</script>
+<script>
+if ("serviceWorker" in navigator && location.protocol === "https:" && window.top === window.self) {
+  addEventListener("load", () => { try { navigator.serviceWorker.register("sw.js").catch(() => {}); } catch {} });
+}
 </script>
 <script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('#ai-notes').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
