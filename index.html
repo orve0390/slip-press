@@ -660,11 +660,11 @@ Label: value
     return (bt = b);
   }
 
-  async function write(b, data) {
+  async function write(b, data, gap = 8) {
     while (b.paused) await sleep(20);
     if (b.tx.writeValueWithoutResponse) await b.tx.writeValueWithoutResponse(data);
     else await b.tx.writeValue(data);
-    await sleep(6);
+    await sleep(gap);
   }
 
   function rowsOf(c) {
@@ -687,13 +687,17 @@ Label: value
       const b = await connectPrinter();
       const rows = rowsOf(lastCanvas), e = HEAT;
       say("Printing…");
-      for (const p of [pkt(0xa3, [0]), pkt(0xa4, [0x33]), pkt(0xbd, [0x20]), pkt(0xaf, [e & 0xff, e >> 8]),
-                       pkt(0xbe, [1]), pkt(0xa9, [0]), pkt(0xa6, [0xaa, 0x55, 0x17, 0x38, 0x44, 0x5f, 0x5f, 0x5f, 0x44, 0x38, 0x2c])]) await write(b, p);
+      // Setup commands are slow and spaced: Chrome on Android can drop write-without-response packets sent
+      // back to back, and a lost heat command leaves the printer on its faint default. Heat is sent twice.
+      await sleep(300);
+      const heat = [pkt(0xaf, [e & 0xff, e >> 8]), pkt(0xbe, [1])];
+      for (const p of [pkt(0xa3, [0]), pkt(0xa4, [0x33]), pkt(0xbd, [0x20]), ...heat, pkt(0xa9, [0]), ...heat,
+                       pkt(0xa6, [0xaa, 0x55, 0x17, 0x38, 0x44, 0x5f, 0x5f, 0x5f, 0x44, 0x38, 0x2c])]) await write(b, p, 60);
       for (let i = 0; i < rows.length; i++) {
         await write(b, pkt(0xa2, rows[i]));
         if (i % 40 === 0) say("Printing… " + Math.round(i / rows.length * 100) + "%");
       }
-      for (const p of [pkt(0xa6, [0xaa, 0x55, 0x17, 0, 0, 0, 0, 0, 0, 0, 0x17]), pkt(0xbd, [0x08]), pkt(0xa1, [0x60, 0x00]), pkt(0xa3, [0])]) await write(b, p);
+      for (const p of [pkt(0xa6, [0xaa, 0x55, 0x17, 0, 0, 0, 0, 0, 0, 0, 0x17]), pkt(0xbd, [0x08]), pkt(0xa1, [0x60, 0x00]), pkt(0xa3, [0])]) await write(b, p, 60);
       say("Printed " + Math.round(pxToMm(lastCanvas.height)) + " mm slip.");
     } catch (err) {
       if (err && err.name === "NotFoundError") say("No printer chosen.");
