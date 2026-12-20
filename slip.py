@@ -15,7 +15,7 @@ APP = os.path.join(ROOT, "mac", "CatPrint.app")
 OUT = os.path.join(ROOT, "out")
 HEAT = 32768   # 0x8000: full black on this printer
 SPEED = 32
-PACE_MS = 6    # CatPrint waits for the Mac's Bluetooth buffer, so this pace is safe
+PACE_MS = 30   # about the printer's own print speed; with the pause signal honoured, its buffer never overfills
 
 
 def options(argv):
@@ -47,16 +47,26 @@ def encode(a):
 
 
 def send(png_path):
-    log = os.path.join(tempfile.gettempdir(), "slip-catprint.log")
-    if os.path.exists(log):
-        os.remove(log)
-    subprocess.run(["pkill", "-f", "CatPrint.app/Contents/MacOS/catprint"], capture_output=True)
-    subprocess.run(["open", "-W", "--stdout", log, "--stderr", log, APP, "--args",
-                    png_path, "384", str(HEAT), str(SPEED), str(PACE_MS)], timeout=180)
-    out = open(log).read() if os.path.exists(log) else ""
+    # Another session may be printing: wait for it instead of cutting it off (the printer takes one job at a time).
+    busy = lambda: subprocess.run(["pgrep", "-f", "CatPrint.app/Contents/MacOS/catprint"], capture_output=True).returncode == 0
+    if busy():
+        print("Waiting for another print to finish…", flush=True)
+        for _ in range(300):
+            if not busy():
+                break
+            time.sleep(1)
+        else:
+            sys.exit("Another print job is still running after 5 minutes. Check the printer, then try again.")
+    fd, log = tempfile.mkstemp(prefix="slip-catprint-", suffix=".log")   # one log per job
+    os.close(fd)
+    subprocess.run(["open", "-n", "-W", "--stdout", log, "--stderr", log, APP, "--args",
+                    png_path, "384", str(HEAT), str(SPEED), str(PACE_MS)], timeout=360)
+    out = open(log).read()
     if "done sending" not in out:
         sys.exit("Printing failed: the printer wasn't found. Turn it on, make sure no phone or browser tab is "
-                 "connected to it, and try again.")
+                 "connected to it, and try again." + (f"\nLog: {log}" if out.strip() else ""))
+    pauses = out.count("<- 51 78 ae 01 01 00 10")
+    print(f"Log: {log}" + (f" (printer asked to pause {pauses}×)" if pauses else ""))
 
 
 def finish(dom_path, a):

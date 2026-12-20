@@ -95,18 +95,19 @@ final class Printer: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         guard let v = ch.value else { return }
         log(infoOnly ? "<- [\(ch.uuid.uuidString)] \(hex(v))" : "<- \(hex(v))")
         let b = [UInt8](v)
-        if b.count >= 7 && b[0] == 0x51 && b[1] == 0x78 && b[2] == 0xAE { paused = b[6] == 0x01 }  // flow control
+        // Flow control: the printer sends 51 78 AE .. 10 when its buffer is full and .. 00 when it has room again.
+        if b.count >= 7 && b[0] == 0x51 && b[1] == 0x78 && b[2] == 0xAE { paused = b[6] != 0x00 }
         if b.count >= 3 && b[0] == 0x51 && b[1] == 0x78 && b[2] == 0xA3 { stateReplies += 1 }
         if b.count >= 3 && b[0] == 0x51 && b[1] == 0x78 && b[2] == 0xA8 { infoReplied = true }
         finishIfConfirmed()
     }
 
     // The printer handles commands in order, so its answer to the last status request proves the whole job
-    // arrived. But it is still printing from its buffer then, and if the connection closes it finishes at its
-    // faint default heat (seen: evenly pale slips). So stay connected long enough for the paper to come out:
-    // about 12 ms per dot row plus the paper feed.
+    // arrived. But it may still be printing from its buffer then, and if the connection closes it finishes at
+    // its faint default heat (seen: evenly pale slips). Rows go out at about the printer's own speed (30 ms
+    // pace, flow control honoured), so little is left in the buffer at the end: stay a few seconds more.
     var stateReplies = 0, infoReplied = false, sentAll = false, rowCount = 0, exiting = false
-    var linger: Double { infoOnly ? 0 : 1.5 + Double(rowCount) * 0.012 }
+    var linger: Double { infoOnly ? 0 : 3.0 + Double(rowCount) * 0.004 }
     func finishIfConfirmed() {
         guard sentAll, !exiting else { return }
         if (infoOnly && infoReplied) || (!infoOnly && stateReplies >= 2) {
@@ -156,5 +157,7 @@ final class Printer: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
 }
 
 let printer = Printer()
-DispatchQueue.main.asyncAfter(deadline: .now() + 60) { log("timeout"); exit(2) }
+// Give up if the printer is not found within 45 s; a found job may run as long as it needs (5 min cap).
+DispatchQueue.main.asyncAfter(deadline: .now() + 45) { if printer.tx == nil { log("timeout"); exit(2) } }
+DispatchQueue.main.asyncAfter(deadline: .now() + 300) { log("timeout"); exit(2) }
 RunLoop.main.run()
