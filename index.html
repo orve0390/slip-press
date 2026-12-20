@@ -194,7 +194,7 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; }
 
       <div class="actions">
         <button class="btn" type="button" id="print">Print</button>
-        <a class="btn" id="send" href="#" target="_blank" rel="noopener" hidden>Send to printer</a>
+        <a class="btn" id="send" href="#" target="slip-press-print" rel="noopener" hidden>Send to printer</a>
         <button class="btn ghost" type="button" id="save">Save PNG</button>
         <button class="btn ghost" type="button" id="copy">Copy image</button>
       </div>
@@ -298,10 +298,13 @@ Label: value
   const b64url = bytes => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   const encodeSlip = () => b64url(new TextEncoder().encode(JSON.stringify(
     { t: src.value, f: state.font, z: state.size, d: state.date, fr: state.frame, l: state.dark })));
-  let received = false;
   // #render=... is the same payload for the Mac /slip command: draw only, save nothing, dump the PNG into #dump.
   const renderOnly = location.hash.startsWith("#render=");
-  if (location.hash.startsWith("#s=") || renderOnly) {
+  // Read a slip from the link. Also runs when a new slip arrives in an already open print tab (hashchange),
+  // so the tab keeps its printer connection between slips.
+  function takeSlipFromHash() {
+    if (!(location.hash.startsWith("#s=") || renderOnly)) return false;
+    let ok = false;
     try {
       const s = location.hash.slice(location.hash.indexOf("=") + 1).replace(/-/g, "+").replace(/_/g, "/");
       const o = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(s), ch => ch.charCodeAt(0))));
@@ -313,11 +316,13 @@ Label: value
         if (typeof o.fr === "boolean") state.frame = o.fr;
         if (["normal", "bold"].includes(o.l)) state.dark = o.l;
         if (!renderOnly) { store.set("text", src.value); store.set("state", state); }
-        received = !renderOnly;
+        ok = !renderOnly;
       }
     } catch {}
     if (!renderOnly) try { history.replaceState(null, "", location.pathname + location.search); } catch {}
+    return ok;
   }
+  let received = takeSlipFromHash();
 
   // ---- templates ----
   const tWrap = $("templates");
@@ -661,7 +666,7 @@ Label: value
     rx.addEventListener("characteristicvaluechanged", e => {
       const dv = e.target.value, v = new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength);
       if (v[0] !== 0x51 || v[1] !== 0x78) return;
-      if (v[2] === 0xae) b.paused = v[6] === 1;   // printer buffer full / ready
+      if (v[2] === 0xae) b.paused = v[6] !== 0;   // buffer full: AE .. 10; room again: AE .. 00
       b.waiters = b.waiters.filter(w => { if (w.cmd === v[2]) { w.done(); return false; } return true; });
     });
     await rx.startNotifications();
@@ -698,7 +703,7 @@ Label: value
   }
 
   let printing = false;
-  $("print").addEventListener("click", async () => {
+  async function doPrint() {
     if (printing) return;
     if (!navigator.bluetooth) { say("Bluetooth isn't available here. Save the image and print it from the printer's app, or open the page in Chrome or Edge."); return; }
     if (!lastCanvas) { say("Still rendering. Try again in a moment."); return; }
@@ -726,13 +731,26 @@ Label: value
         }
       }
       for (const p of [pkt(0xa6, [0xaa, 0x55, 0x17, 0, 0, 0, 0, 0, 0, 0, 0x17]), pkt(0xbd, [0x08]), pkt(0xa1, [0x60, 0x00]), pkt(0xa3, [0])]) await write(b, p, 60);
-      say("Printed " + Math.round(pxToMm(lastCanvas.height)) + " mm slip.");
+      say("Printed " + Math.round(pxToMm(lastCanvas.height)) + " mm slip. Leave this tab open: the next slip you send prints by itself.");
     } catch (err) {
       if (err && err.name === "NotFoundError") say("No printer chosen.");
       else if (err && (err.name === "SecurityError" || err.name === "NotAllowedError") && !bt)
         say("This page isn't allowed to use Bluetooth here. Save the image and print it from the printer's app.");
       else { say("Print failed: " + (err && err.message ? err.message : err) + ". Check the printer is on, then try again."); bt = null; }
     } finally { printing = false; $("print").disabled = false; }
+  }
+  $("print").addEventListener("click", doPrint);
+
+  // A new slip sent to this open tab: show it, and print it right away if the printer is still connected
+  // (choosing the printer needs a click, so the first slip in a tab always waits for Print).
+  addEventListener("hashchange", async () => {
+    if (!takeSlipFromHash()) return;
+    for (const [seg, key] of [["font-seg", "font"], ["size-seg", "size"], ["dark-seg", "dark"]])
+      $(seg).querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.v === state[key])));
+    $("opt-date").checked = state.date; $("opt-frame").checked = state.frame;
+    await render();
+    if (bt && bt.device.gatt.connected && !printing) { say("New slip received. Printing…"); doPrint(); }
+    else say("New slip received. Turn the printer on and tap Print.");
   });
 
   // ---- format from a photo or rough notes (only inside a Claude page, which provides `sample`) ----
